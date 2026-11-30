@@ -152,7 +152,7 @@ func neutralizeClaudeCodeIdentity(text string) string {
 		var kept strings.Builder
 		for _, line := range strings.SplitAfter(text, "\n") {
 			if !strings.HasPrefix(strings.TrimSpace(line), claudeCodeBillingHeaderPrefix+":") {
-				kept.WriteString(line)
+				_, _ = kept.WriteString(line) // strings.Builder writes never fail
 			}
 		}
 		text = kept.String()
