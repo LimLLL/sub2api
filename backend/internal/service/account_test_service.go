@@ -562,8 +562,8 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 	c.Writer.Header().Set("X-Accel-Buffering", "no")
 	c.Writer.Flush()
 
-	// Create Claude Code style payload (same for all account types)
-	payload, err := createTestPayload(testModelID)
+	// Claude Code style payload, except official-endpoint API keys (see createClaudeAccountTestPayload)
+	payload, err := createClaudeAccountTestPayload(account, testModelID)
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Failed to create test payload")
 	}
@@ -596,6 +596,8 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		// 其余保持 extra/default 行为。
 		setAnthropicAPIKeyAuthHeader(req.Header, account, authToken, account.GetBaseURL())
 	}
+
+	applyAnthropicConsoleTestHeaders(req.Header, account)
 
 	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
