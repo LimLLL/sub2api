@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	anthropicConsoleTestHost = "api.anthropic.com"
+	anthropicConsoleHost = "api.anthropic.com"
 	// Must not mention Claude Code or a CLI: either may get the probe classified as Claude Code.
 	anthropicConsoleTestSystemPrompt = "You are Claude, an AI assistant created by Anthropic."
 	// Format used by the official Python SDK: "<ClientClass>/Python <version>".
@@ -31,11 +31,17 @@ func isAnthropicConsoleAPIKeyAccount(account *Account) bool {
 	if account == nil || account.Platform != PlatformAnthropic || account.Type != AccountTypeAPIKey {
 		return false
 	}
-	parsed, err := url.Parse(strings.TrimSpace(account.GetBaseURL()))
+	return isAnthropicConsoleBaseURL(account.GetBaseURL())
+}
+
+// isAnthropicConsoleBaseURL reports whether baseURL points at the official Anthropic API host
+// (exact hostname match, case-insensitive; port and path are ignored).
+func isAnthropicConsoleBaseURL(baseURL string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(baseURL))
 	if err != nil {
 		return false
 	}
-	return strings.EqualFold(parsed.Hostname(), anthropicConsoleTestHost)
+	return strings.EqualFold(parsed.Hostname(), anthropicConsoleHost)
 }
 
 // createClaudeAccountTestPayload builds the probe body for testClaudeAccountConnection.
