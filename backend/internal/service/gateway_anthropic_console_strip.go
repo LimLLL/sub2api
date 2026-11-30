@@ -7,8 +7,9 @@ package service
 // identity while ordinary Messages API requests using the same API credits succeed.
 // Upstream issue #8525 isolates the claude-code beta, the CLI User-Agent + X-App
 // and the identity system prompt as triggers; the billing-header system block and the
-// Claude Code formatted metadata.user_id are stripped as well. The result is an ordinary
-// Messages API request against the same credits.
+// Claude Code formatted metadata.user_id are stripped as well, plus body fields that are only
+// valid alongside the claude-code beta. The result is an ordinary Messages API request
+// against the same credits.
 //
 // Scope is deliberately narrow: Anthropic platform + API-key type + official host, and only
 // while the env switch is on. OAuth / setup-token / Bedrock / Vertex / third-party relays /
@@ -139,6 +140,30 @@ func stripClaudeCodeIdentityFromBody(body []byte) ([]byte, error) {
 			if err != nil {
 				return nil, fmt.Errorf("remove empty Anthropic Console metadata: %w", err)
 			}
+		}
+	}
+	return stripClaudeCodeBetaGatedFields(out)
+}
+
+// stripClaudeCodeBetaGatedFields removes body fields that the API only accepts together with the
+// claude-code beta token this rule strips; leaving them in produces a schema 400:
+//   - safeguards: auto mode's server-side classifier review request. Without it the response
+//     simply carries no review results and Claude Code falls back to its own classifier
+//     requests (documented "server doesn't review the session" path), so auto mode keeps working.
+//   - thinking.display: only "summarized" / "omitted" are valid without the beta; other values
+//     become "summarized" so thinking stays visible to the client.
+func stripClaudeCodeBetaGatedFields(body []byte) ([]byte, error) {
+	out := body
+	var err error
+	if gjson.GetBytes(out, "safeguards").Exists() {
+		if out, err = sjson.DeleteBytes(out, "safeguards"); err != nil {
+			return nil, fmt.Errorf("strip Anthropic Console safeguards: %w", err)
+		}
+	}
+	if display := gjson.GetBytes(out, "thinking.display"); display.Exists() &&
+		(display.Type != gjson.String || (display.Str != "summarized" && display.Str != "omitted")) {
+		if out, err = sjson.SetBytes(out, "thinking.display", "summarized"); err != nil {
+			return nil, fmt.Errorf("normalize Anthropic Console thinking.display: %w", err)
 		}
 	}
 	return out, nil
