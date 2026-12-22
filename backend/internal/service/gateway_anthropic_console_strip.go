@@ -34,11 +34,21 @@ import (
 const anthropicConsoleStripClaudeCodeEnv = "SUB2API_ANTHROPIC_CONSOLE_STRIP_CLAUDE_CODE"
 
 const (
-	claudeCodeIdentityPhrase    = "Claude Code, Anthropic's official CLI for Claude"
-	neutralClaudeIdentityPhrase = "Claude, an AI assistant created by Anthropic"
+	claudeCodeIdentityPhrase = "Claude Code, Anthropic's official CLI for Claude"
+	// Agent SDK clients (including `claude -p`) use this identity instead; on its own it
+	// triggers the same "credit balance is too low" rejection.
+	claudeAgentSDKIdentityPhrase = "a Claude agent, built on Anthropic's Claude Agent SDK"
+	claudeAgentSDKSuffix         = ", running within the Claude Agent SDK"
+	neutralClaudeIdentityPhrase  = "Claude, an AI assistant created by Anthropic"
 	// Claude Code is built on the official TypeScript SDK, whose User-Agent is
 	// "Anthropic/JS <version>"; this keeps the UA consistent with the X-Stainless-* headers.
 	anthropicJSSDKUserAgentPrefix = "Anthropic/JS "
+)
+
+var claudeCodeIdentityReplacer = strings.NewReplacer(
+	claudeCodeIdentityPhrase+claudeAgentSDKSuffix, neutralClaudeIdentityPhrase,
+	claudeCodeIdentityPhrase, neutralClaudeIdentityPhrase,
+	claudeAgentSDKIdentityPhrase, neutralClaudeIdentityPhrase,
 )
 
 // anthropicConsoleStrippedHeaders are the client identity headers removed by this opt-in rule.
@@ -147,19 +157,13 @@ func stripClaudeCodeIdentityFromBody(body []byte) ([]byte, error) {
 
 // stripClaudeCodeBetaGatedFields removes body fields that the API only accepts together with the
 // claude-code beta token this rule strips; leaving them in produces a schema 400:
-//   - safeguards: auto mode's server-side classifier review request. Without it the response
-//     simply carries no review results and Claude Code falls back to its own classifier
-//     requests (documented "server doesn't review the session" path), so auto mode keeps working.
 //   - thinking.display: only "summarized" / "omitted" are valid without the beta; other values
 //     become "summarized" so thinking stays visible to the client.
+//
+// safeguards is not one of them: it pairs with its own beta, see stripUnpairedSafeguards.
 func stripClaudeCodeBetaGatedFields(body []byte) ([]byte, error) {
 	out := body
 	var err error
-	if gjson.GetBytes(out, "safeguards").Exists() {
-		if out, err = sjson.DeleteBytes(out, "safeguards"); err != nil {
-			return nil, fmt.Errorf("strip Anthropic Console safeguards: %w", err)
-		}
-	}
 	if display := gjson.GetBytes(out, "thinking.display"); display.Exists() &&
 		(display.Type != gjson.String || (display.Str != "summarized" && display.Str != "omitted")) {
 		if out, err = sjson.SetBytes(out, "thinking.display", "summarized"); err != nil {
@@ -182,7 +186,7 @@ func neutralizeClaudeCodeIdentity(text string) string {
 		}
 		text = kept.String()
 	}
-	return strings.ReplaceAll(text, claudeCodeIdentityPhrase, neutralClaudeIdentityPhrase)
+	return claudeCodeIdentityReplacer.Replace(text)
 }
 
 // stripAnthropicConsoleClaudeCodeHeaders removes Claude Code client markers from the outbound

@@ -146,6 +146,16 @@ func TestStripClaudeCodeIdentityFromBody(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "You are Claude, an AI assistant created by Anthropic. Be brief.", gjson.GetBytes(out, "system").String())
 	})
+	t.Run("Agent SDK identities", func(t *testing.T) {
+		for _, identity := range []string{
+			"You are a Claude agent, built on Anthropic's Claude Agent SDK.",
+			"You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK.",
+		} {
+			out, err := stripClaudeCodeIdentityFromBody([]byte(`{"system":[{"type":"text","text":"` + identity + `"}]}`))
+			require.NoError(t, err)
+			require.Equal(t, "You are Claude, an AI assistant created by Anthropic.", gjson.GetBytes(out, "system.0.text").String())
+		}
+	})
 	t.Run("non Claude Code user_id and prompts are kept", func(t *testing.T) {
 		input := []byte(`{"system":[{"type":"text","text":"You are a helpful assistant."}],"metadata":{"user_id":"customer-42"}}`)
 		out, err := stripClaudeCodeIdentityFromBody(input)
@@ -359,11 +369,11 @@ func TestAnthropicConsoleStrip_OAuthHeadersUntouched(t *testing.T) {
 }
 
 func TestStripClaudeCodeBetaGatedFields(t *testing.T) {
-	t.Run("drops safeguards and normalizes display, keeps the rest", func(t *testing.T) {
-		input := []byte(`{"thinking":{"type":"adaptive","display":"full"},"safeguards":{"auto_mode":true},"output_config":{"effort":"high"}}`)
+	t.Run("normalizes display, keeps the rest", func(t *testing.T) {
+		input := []byte(`{"thinking":{"type":"adaptive","display":"full"},"safeguards":[{"type":"dangerous_tool_use"}],"output_config":{"effort":"high"}}`)
 		out, err := stripClaudeCodeBetaGatedFields(input)
 		require.NoError(t, err)
-		require.JSONEq(t, `{"thinking":{"type":"adaptive","display":"summarized"},"output_config":{"effort":"high"}}`, string(out))
+		require.JSONEq(t, `{"thinking":{"type":"adaptive","display":"summarized"},"safeguards":[{"type":"dangerous_tool_use"}],"output_config":{"effort":"high"}}`, string(out))
 	})
 	t.Run("valid display values are kept", func(t *testing.T) {
 		for _, display := range []string{"summarized", "omitted"} {
@@ -382,7 +392,7 @@ func TestStripClaudeCodeBetaGatedFields(t *testing.T) {
 }
 
 func TestAnthropicConsoleStrip_BetaGatedFieldsInBuilders(t *testing.T) {
-	body, err := sjson.SetBytes([]byte(ccStripTestBody), "safeguards", map[string]any{"auto_mode": true})
+	body, err := sjson.SetBytes([]byte(ccStripTestBody), "safeguards", []map[string]any{{"type": "dangerous_tool_use"}})
 	require.NoError(t, err)
 	body, err = sjson.SetBytes(body, "thinking", map[string]any{"type": "adaptive", "display": "full"})
 	require.NoError(t, err)
@@ -411,11 +421,10 @@ func TestAnthropicConsoleStrip_BetaGatedFieldsInBuilders(t *testing.T) {
 		require.Equal(t, "summarized", gjson.GetBytes(ctBody, "thinking.display").String())
 	})
 
-	t.Run("switch off keeps them for the claude-code beta", func(t *testing.T) {
+	t.Run("switch off keeps display for the claude-code beta", func(t *testing.T) {
 		t.Setenv(anthropicConsoleStripClaudeCodeEnv, "")
 		_, wireBody, err := svc.buildUpstreamRequest(context.Background(), ccStripTestContext(t, "/v1/messages"), newAnthropicAPIKeyAccountForTest(), body, "upstream-anthropic-key", "apikey", "claude-haiku-4-5", true, false)
 		require.NoError(t, err)
-		require.True(t, gjson.GetBytes(wireBody, "safeguards").Exists())
 		require.Equal(t, "full", gjson.GetBytes(wireBody, "thinking.display").String())
 	})
 }

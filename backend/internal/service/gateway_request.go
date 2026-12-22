@@ -1249,6 +1249,11 @@ func sanitizeAnthropicBodyForBetaTokens(body []byte, anthropicBetaHeader string)
 		body, changed = b, true
 	}
 
+	// safeguards：需要 dangerous-tool-use beta（详见 stripUnpairedSafeguards）。
+	if b, deleted := stripUnpairedSafeguards(body, anthropicBetaHeader); deleted {
+		body, changed = b, true
+	}
+
 	return body, changed
 }
 
