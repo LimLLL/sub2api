@@ -4,7 +4,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -20,44 +19,27 @@ import (
 // Cloud 相同的 reasoning 字段补齐。
 const OpenAIChatReasoningContentExtraKey = "openai_chat_reasoning_content"
 
-func isOllamaCloudRawChatCompletionsAccount(account *Account) bool {
-	if account == nil || account.Platform != PlatformOpenAI || account.Type != AccountTypeAPIKey {
+// isOllamaCloudDeepSeekUpstream 判断本次出站是否命中 Ollama Cloud 上托管的
+// DeepSeek 模型：出站 base_url 是 Ollama Cloud（GetOpenAIBaseURL，与
+// clampOllamaCloudUpstreamMaxTokens 的取值一致）且映射后的出站模型是 DeepSeek 系。
+// 不看 platform / account.Type / responses-mode，不读 usage extra；同一分组内
+// 官方 DeepSeek 账号（api.deepseek.com）不命中，保持字节级透传。后续其它出站
+// 路径复用同一判定。nil account / 空模型返回 false。
+func isOllamaCloudDeepSeekUpstream(account *Account, upstreamModel string) bool {
+	if account == nil {
 		return false
 	}
-	mode, _ := account.Extra[openai_compat.ExtraKeyResponsesMode].(string)
-	if openai_compat.NormalizeResponsesSupportMode(mode) != openai_compat.ResponsesSupportModeForceChatCompletions {
+	if !isOllamaCloudOutboundBaseURL(account.GetOpenAIBaseURL()) {
 		return false
 	}
-	if accountHasOllamaCloudUsageExtra(account) {
-		return true
-	}
-	if account.Credentials == nil {
-		return false
-	}
-	baseURL, _ := account.Credentials["base_url"].(string)
-	return isOllamaCloudBaseURL(baseURL)
-}
-
-func accountHasOllamaCloudUsageExtra(account *Account) bool {
-	if account == nil || account.Extra == nil {
-		return false
-	}
-	for _, key := range []string{
-		OllamaCloudUsageSessionExtraKey,
-		OllamaCloudUsageAutoRefreshExtraKey,
-		OllamaCloudUsageSnapshotExtraKey,
-	} {
-		if _, ok := account.Extra[key]; ok {
-			return true
-		}
-	}
-	return false
+	return isDeepSeekModel(upstreamModel)
 }
 
 // rawChatCompletionsReasoningCompatEnabled 判定 raw CC 直转是否补齐 reasoning 字段：
-// Ollama Cloud 账号默认启用，其余 OpenAI API Key 账号按 OpenAIChatReasoningContentExtraKey 开启。
-func rawChatCompletionsReasoningCompatEnabled(account *Account) bool {
-	if isOllamaCloudRawChatCompletionsAccount(account) {
+// Ollama Cloud 上托管的 DeepSeek 模型默认启用（按出站 endpoint + 模型判定，见
+// isOllamaCloudDeepSeekUpstream），其余 OpenAI API Key 账号按 OpenAIChatReasoningContentExtraKey 开启。
+func rawChatCompletionsReasoningCompatEnabled(account *Account, upstreamModel string) bool {
+	if isOllamaCloudDeepSeekUpstream(account, upstreamModel) {
 		return true
 	}
 	return account != nil && account.Platform == PlatformOpenAI && account.Type == AccountTypeAPIKey &&
@@ -66,22 +48,22 @@ func rawChatCompletionsReasoningCompatEnabled(account *Account) bool {
 
 // applyRawChatCompletionsReasoningCompatRequest 只做 reasoning 归一化；
 // max_tokens clamp 已解耦到独立钩子 clampOllamaCloudUpstreamMaxTokens，由出站方依次调用。
-func applyRawChatCompletionsReasoningCompatRequest(account *Account, body []byte) []byte {
-	if !rawChatCompletionsReasoningCompatEnabled(account) || len(body) == 0 {
+func applyRawChatCompletionsReasoningCompatRequest(account *Account, upstreamModel string, body []byte) []byte {
+	if !rawChatCompletionsReasoningCompatEnabled(account, upstreamModel) || len(body) == 0 {
 		return body
 	}
 	return normalizeOllamaCloudChatCompletionsRequest(body)
 }
 
-func applyRawChatCompletionsReasoningCompatResponse(account *Account, body []byte) []byte {
-	if !rawChatCompletionsReasoningCompatEnabled(account) || len(body) == 0 {
+func applyRawChatCompletionsReasoningCompatResponse(account *Account, upstreamModel string, body []byte) []byte {
+	if !rawChatCompletionsReasoningCompatEnabled(account, upstreamModel) || len(body) == 0 {
 		return body
 	}
 	return normalizeOllamaCloudChatCompletionsResponseJSON(body)
 }
 
-func applyRawChatCompletionsReasoningCompatSSELine(account *Account, line string) string {
-	if !rawChatCompletionsReasoningCompatEnabled(account) || line == "" {
+func applyRawChatCompletionsReasoningCompatSSELine(account *Account, upstreamModel string, line string) string {
+	if !rawChatCompletionsReasoningCompatEnabled(account, upstreamModel) || line == "" {
 		return line
 	}
 	return normalizeOllamaCloudChatCompletionsSSELine(line)
@@ -91,29 +73,33 @@ func normalizeOllamaCloudChatCompletionsRequest(body []byte) []byte {
 	if !gjson.ValidBytes(body) {
 		return body
 	}
-	messages := gjson.GetBytes(body, "messages")
+	messages := parseRawJSONView(body).Get("messages")
 	if !messages.IsArray() {
 		return body
 	}
 	var edits []jsonObjectStringFieldEdit
 	var indexes []int
-	for i, msg := range messages.Array() {
+	idx := 0
+	messages.ForEach(func(_, msg gjson.Result) bool {
+		i := idx
+		idx++
 		if msg.Get("role").String() != "assistant" {
-			continue
+			return true
 		}
 		reasoningContent, ok := jsonNonEmptyString(msg.Get("reasoning_content"))
 		if !ok {
-			continue
+			return true
 		}
 		if _, has := jsonNonEmptyString(msg.Get("reasoning")); has {
-			continue
+			return true
 		}
 		if _, has := jsonNonEmptyString(msg.Get("thinking")); has {
-			continue
+			return true
 		}
 		edits = append(edits, jsonObjectStringFieldEdit{object: msg, value: reasoningContent})
 		indexes = append(indexes, i)
-	}
+		return true
+	})
 	if len(edits) == 0 {
 		return body
 	}
@@ -136,13 +122,23 @@ func normalizeOllamaCloudChatCompletionsResponseJSON(body []byte) []byte {
 	if !gjson.ValidBytes(body) {
 		return body
 	}
-	choices := gjson.GetBytes(body, "choices")
+	choices := parseRawJSONView(body).Get("choices")
 	if !choices.IsArray() {
 		return body
 	}
-	updated := body
-	changed := false
-	for i, choice := range choices.Array() {
+	type fallbackPathEdit struct {
+		path  string
+		value string
+	}
+	var edits []jsonObjectStringFieldEdit
+	var fallbacks []fallbackPathEdit
+	choiceIdx := 0
+	choices.ForEach(func(_, choice gjson.Result) bool {
+		i := choiceIdx
+		choiceIdx++
+		var candidateEdits [2]jsonObjectStringFieldEdit
+		var candidatePaths [2]fallbackPathEdit
+		nCandidates := 0
 		for _, container := range []string{"message", "delta"} {
 			obj := choice.Get(container)
 			if !obj.Exists() || !obj.IsObject() {
@@ -158,16 +154,35 @@ func normalizeOllamaCloudChatCompletionsResponseJSON(body []byte) []byte {
 			if !ok {
 				continue
 			}
-			next, err := sjson.SetBytes(updated, "choices."+strconv.Itoa(i)+"."+container+".reasoning_content", src)
-			if err != nil {
-				return body
+			candidateEdits[nCandidates] = jsonObjectStringFieldEdit{object: obj, value: src}
+			candidatePaths[nCandidates] = fallbackPathEdit{
+				path:  "choices." + strconv.Itoa(i) + "." + container + ".reasoning_content",
+				value: src,
 			}
-			updated = next
-			changed = true
+			nCandidates++
 		}
-	}
-	if !changed {
+		if nCandidates == 2 && candidateEdits[0].object.Index > candidateEdits[1].object.Index {
+			candidateEdits[0], candidateEdits[1] = candidateEdits[1], candidateEdits[0]
+		}
+		for c := 0; c < nCandidates; c++ {
+			edits = append(edits, candidateEdits[c])
+			fallbacks = append(fallbacks, candidatePaths[c])
+		}
+		return true
+	})
+	if len(edits) == 0 {
 		return body
+	}
+	if updated, ok := setStringFieldInJSONObjects(body, "reasoning_content", edits); ok {
+		return updated
+	}
+	updated := body
+	for _, fb := range fallbacks {
+		next, err := sjson.SetBytes(updated, fb.path, fb.value)
+		if err != nil {
+			return body
+		}
+		updated = next
 	}
 	return updated
 }

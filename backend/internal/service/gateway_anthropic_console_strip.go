@@ -60,7 +60,7 @@ func shouldStripAnthropicConsoleClaudeCode(account *Account) bool {
 	if !parseDebugEnvBool(os.Getenv(anthropicConsoleStripClaudeCodeEnv)) {
 		return false
 	}
-	if baseURL := getAnthropicGatewayBaseURL(account); baseURL != "" && !isAnthropicConsoleBaseURL(baseURL) {
+	if !isOfficialAnthropicAPIBaseURL(getAnthropicGatewayBaseURL(account)) {
 		return false
 	}
 	anthropicConsoleStripLogOnce.Do(func() {
